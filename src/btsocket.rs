@@ -123,7 +123,8 @@ mod linux {
     pub fn set_timeout(fd: &OwnedFd, timeout: std::time::Duration) {
         let value = libc::timeval {
             tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
-            tv_usec: libc::suseconds_t::try_from(timeout.subsec_micros()).unwrap_or(0),
+            // Under a million: fits every width the type has.
+            tv_usec: libc::suseconds_t::from(i32::try_from(timeout.subsec_micros()).unwrap_or(0)),
         };
         let length = libc::socklen_t::try_from(size_of::<libc::timeval>()).unwrap_or(0);
         // SAFETY: `value` is a whole `timeval` of the size passed with it.

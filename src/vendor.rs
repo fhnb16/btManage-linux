@@ -116,7 +116,14 @@ impl Links {
 
     /// Opens the channel, starts reading it and giving the session the time,
     /// then sends what the session opens with.
-    fn open(&self, hub: &SharedHub, id: &str, address: u64, transport: &Transport, send: &[Vec<u8>]) {
+    fn open(
+        &self,
+        hub: &SharedHub,
+        id: &str,
+        address: u64,
+        transport: &Transport,
+        send: &[Vec<u8>],
+    ) {
         let socket = match connect(address, transport) {
             Ok(socket) => Arc::new(socket),
             Err(error) => {
@@ -284,7 +291,10 @@ mod tests {
         };
         hub.set_system_devices(vec![pods], 1_000);
         let opening = hub.vendor_open("80:AF:19:19:B4:77", 1_000).unwrap();
-        assert!(matches!(opening.transport, Transport::L2cap { psm: 0x1001, .. }));
+        assert!(matches!(
+            opening.transport,
+            Transport::L2cap { psm: 0x1001, .. }
+        ));
         assert!(!opening.send.is_empty());
     }
 }

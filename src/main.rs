@@ -9,15 +9,16 @@
 // No console window next to the preview on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod aap;
 mod bluez;
 mod btsocket;
 mod console;
 mod demo;
+mod sdp;
 mod share;
 #[cfg(target_os = "linux")]
 mod tray;
 mod update;
+mod vendor;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,8 +27,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use btmanage_core::Hub;
-use btmanage_core::apple::aap::NoiseMode;
 use btmanage_core::hub::{CellView, DeviceView, HubSnapshot, Origin, Role};
+use btmanage_core::vendor::Control;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
@@ -62,8 +63,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = AppWindow::new()?;
     let hub: SharedHub = Arc::default();
     let paths: Paths = Arc::default();
-    // The channels of Apple's accessory protocol to connected AirPods.
-    let links = aap::Links::default();
+    // The makers' own channels to connected headphones, AirPods included.
+    let links = vendor::Links::default();
     if !demo {
         read_bluez(&hub, &paths, &links);
     }
@@ -81,15 +82,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let picking = Rc::clone(&view);
+    let setting_hub = Arc::clone(&hub);
     window.on_noise_pick(move |index| {
         let mut view = picking.borrow_mut();
         let mode = usize::try_from(index)
             .ok()
-            .and_then(|index| view.noise_modes.get(index).copied());
+            .and_then(|index| view.noise_values.get(index).copied());
         let (Some(id), Some(mode)) = (view.featured.clone(), mode) else {
             return;
         };
-        if !links.set_noise(&id, mode) {
+        if !links.set(&setting_hub, &id, "noise_mode", mode) {
             eprintln!("btmanage: the noise mode did not reach {id}");
             // The next redraw shows the mode in effect again.
             view.noise_shown = None;
@@ -141,10 +143,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Reads BlueZ every two seconds in the background, with a discovery running,
-/// feeds what it finds to the hub, and keeps the channels of Apple's
-/// accessory protocol open to connected AirPods.
+/// feeds what it finds to the hub, and keeps the makers' channels open to
+/// connected headphones.
 #[cfg(target_os = "linux")]
-fn read_bluez(hub: &SharedHub, paths: &Paths, links: &aap::Links) {
+fn read_bluez(hub: &SharedHub, paths: &Paths, links: &vendor::Links) {
     let hub = Arc::clone(hub);
     let paths = Arc::clone(paths);
     let links = links.clone();
@@ -165,7 +167,7 @@ fn read_bluez(hub: &SharedHub, paths: &Paths, links: &aap::Links) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn read_bluez(_hub: &SharedHub, _paths: &Paths, _links: &aap::Links) {}
+fn read_bluez(_hub: &SharedHub, _paths: &Paths, _links: &vendor::Links) {}
 
 /// Connects or disconnects a paired device, away from the window's thread.
 #[cfg(target_os = "linux")]
@@ -254,21 +256,51 @@ struct View {
     /// The devices on the list under the featured one: identifier and
     /// whether connected, in the order shown.
     rows: Vec<(String, bool)>,
-    /// The featured device, and the noise modes it offers in the order shown.
+    /// The featured device, and the values of the noise modes it offers in
+    /// the order shown, as its maker's protocol has them.
     featured: Option<String>,
-    noise_modes: Vec<NoiseMode>,
+    noise_values: Vec<i32>,
     /// The mode in effect when last shown. The choice is set again only when
     /// that changes, so a choice being made is not undone by the next redraw.
-    noise_shown: Option<Option<NoiseMode>>,
+    noise_shown: Option<Option<i32>>,
 }
 
-fn noise_label(mode: NoiseMode) -> &'static str {
-    match mode {
-        NoiseMode::Off => "Off",
-        NoiseMode::NoiseCancellation => "Noise cancellation",
-        NoiseMode::Transparency => "Transparency",
-        NoiseMode::Adaptive => "Adaptive",
+/// A noise mode as the core names it (`noise_cancellation`), as shown.
+fn noise_label(word: &str) -> String {
+    match word {
+        "off" => "Off".to_owned(),
+        "noise_cancellation" | "anc" => "Noise cancellation".to_owned(),
+        "transparency" | "ambient" | "ambient_sound" => "Ambient sound".to_owned(),
+        "adaptive" => "Adaptive".to_owned(),
+        "wind" | "wind_reduction" => "Wind reduction".to_owned(),
+        _ => {
+            let text = word.replace('_', " ");
+            let mut letters = text.chars();
+            letters.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(letters).collect()
+            })
+        }
     }
+}
+
+/// The noise modes a device offers over its maker's protocol, as value and
+/// label, and the one in effect.
+fn noise_choice(device: &DeviceView) -> (Vec<(i32, String)>, Option<i32>) {
+    device
+        .settings
+        .iter()
+        .find(|setting| setting.key == "noise_mode")
+        .and_then(|setting| match &setting.control {
+            Control::Choice { options } => Some((
+                options
+                    .iter()
+                    .map(|option| (option.value, noise_label(&option.label)))
+                    .collect(),
+                setting.value,
+            )),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 /// Shows the hub's list: the device in use with each of its batteries at the
@@ -279,20 +311,21 @@ fn render(window: &AppWindow, snapshot: &HubSnapshot, view: &mut View) {
         .iter()
         .find(|device| (device.connected || device.nearby) && !device.cells.is_empty());
 
-    let modes = featured
-        .map(|device| device.noise_modes.clone())
-        .unwrap_or_default();
-    let mode = featured.and_then(|device| device.noise_mode);
-    if modes != view.noise_modes {
-        let labels: Vec<SharedString> =
-            modes.iter().map(|mode| noise_label(*mode).into()).collect();
+    let (modes, mode) = featured.map(noise_choice).unwrap_or_default();
+    let values: Vec<i32> = modes.iter().map(|(value, _)| *value).collect();
+    if values != view.noise_values {
+        let labels: Vec<SharedString> = modes.into_iter().map(|(_, label)| label.into()).collect();
         window.set_noise_modes(ModelRc::new(VecModel::from(labels)));
-        view.noise_modes = modes;
+        view.noise_values = values;
         view.noise_shown = None;
     }
     if view.noise_shown != Some(mode) {
         let index = mode
-            .and_then(|mode| view.noise_modes.iter().position(|offered| *offered == mode))
+            .and_then(|mode| {
+                view.noise_values
+                    .iter()
+                    .position(|offered| *offered == mode)
+            })
             .and_then(|index| i32::try_from(index).ok())
             .unwrap_or(-1);
         window.set_noise_current(index);

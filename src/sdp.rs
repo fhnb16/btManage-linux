@@ -109,16 +109,25 @@ fn element(bytes: &[u8]) -> Option<(Element, &[u8])> {
         3 => (8, 1),
         4 => (16, 1),
         5 => (usize::from(*bytes.get(1)?), 2),
-        6 => (usize::from(u16::from_be_bytes([*bytes.get(1)?, *bytes.get(2)?])), 3),
+        6 => (
+            usize::from(u16::from_be_bytes([*bytes.get(1)?, *bytes.get(2)?])),
+            3,
+        ),
         _ => {
             let size = bytes.get(1..5)?;
-            (usize::try_from(u32::from_be_bytes([size[0], size[1], size[2], size[3]])).ok()?, 5)
+            (
+                usize::try_from(u32::from_be_bytes([size[0], size[1], size[2], size[3]])).ok()?,
+                5,
+            )
         }
     };
     let body = bytes.get(start..start + length)?;
     let rest = &bytes[start + length..];
     let element = match kind {
-        1 if length <= 8 => Element::Uint(body.iter().fold(0, |sum, byte| (sum << 8) | u64::from(*byte))),
+        1 if length <= 8 => Element::Uint(
+            body.iter()
+                .fold(0, |sum, byte| (sum << 8) | u64::from(*byte)),
+        ),
         3 => Element::Uuid(body.to_vec()),
         6 | 7 => Element::Sequence(elements(body)?),
         _ => Element::Other,
@@ -129,7 +138,9 @@ fn element(bytes: &[u8]) -> Option<(Element, &[u8])> {
 /// Whether a UUID element is the 16-bit one given, written short or on the
 /// Bluetooth base.
 fn is_short(uuid: &[u8], short: u16) -> bool {
-    const BASE: [u8; 12] = [0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB];
+    const BASE: [u8; 12] = [
+        0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5F, 0x9B, 0x34, 0xFB,
+    ];
     let [high, low] = short.to_be_bytes();
     match uuid.len() {
         2 => uuid == [high, low],
@@ -143,10 +154,12 @@ fn is_short(uuid: &[u8], short: u16) -> bool {
 /// protocol descriptor that is RFCOMM's UUID followed by a number.
 pub fn rfcomm_channel(lists: &[u8]) -> Option<u8> {
     fn find(elements: &[Element]) -> Option<u8> {
-        if let [Element::Uuid(uuid), Element::Uint(channel), ..] = elements {
-            if is_short(uuid, RFCOMM) {
-                return u8::try_from(*channel).ok().filter(|channel| (1..=30).contains(channel));
-            }
+        if let [Element::Uuid(uuid), Element::Uint(channel), ..] = elements
+            && is_short(uuid, RFCOMM)
+        {
+            return u8::try_from(*channel)
+                .ok()
+                .filter(|channel| (1..=30).contains(channel));
         }
         elements.iter().find_map(|element| match element {
             Element::Sequence(inner) => find(inner),
@@ -167,7 +180,9 @@ pub fn find_channel(address: u64, uuid: &str) -> Option<u8> {
     let mut buffer = [0u8; 1024];
     for part in 0..MAX_PARTS {
         let transaction = u16::try_from(part + 1).unwrap_or(1);
-        socket.send(&request(transaction, &uuid, &continuation)).ok()?;
+        socket
+            .send(&request(transaction, &uuid, &continuation))
+            .ok()?;
         let length = socket.recv(&mut buffer).ok()?;
         let (bytes, next) = response(&buffer[..length], transaction)?;
         lists.extend_from_slice(&bytes);
@@ -192,7 +207,10 @@ mod tests {
         assert_eq!(uuid[2..4], [0x11, 0x01]);
         let pdu = request(7, &uuid, &[]);
         assert_eq!(pdu[..3], [0x06, 0x00, 0x07]);
-        assert_eq!(usize::from(u16::from_be_bytes([pdu[3], pdu[4]])), pdu.len() - 5);
+        assert_eq!(
+            usize::from(u16::from_be_bytes([pdu[3], pdu[4]])),
+            pdu.len() - 5
+        );
         assert_eq!(pdu[5..8], [0x35, 17, 0x1C]);
         assert_eq!(pdu[pdu.len() - 6..], [0x35, 3, 0x09, 0x00, 0x04, 0x00]);
         // A continuation goes at the end with its length.
@@ -240,7 +258,10 @@ mod tests {
         ];
         assert_eq!(rfcomm_channel(&lists), Some(5));
         // L2CAP alone names no channel.
-        assert_eq!(rfcomm_channel(&[0x35, 0x05, 0x19, 0x01, 0x00, 0x08, 0x0C]), None);
+        assert_eq!(
+            rfcomm_channel(&[0x35, 0x05, 0x19, 0x01, 0x00, 0x08, 0x0C]),
+            None
+        );
         // Cut short, nothing is read.
         assert_eq!(rfcomm_channel(&[0x35, 0x05, 0x19, 0x00]), None);
     }

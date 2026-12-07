@@ -6,7 +6,7 @@ A tray application that shows the battery levels of Bluetooth devices. Written i
 
 BlueZ is reached through the system's own `busctl` and `bluetoothctl`, which every distribution with BlueZ has; the application keeps a discovery running while it is open.
 
-Connected AirPods and Beats are also reached over AAP, Apple's accessory protocol, on an L2CAP channel the application opens itself (`src/aap.rs`, `src/btsocket.rs`): levels in steps of 1 %, and noise control under the levels.
+Connected headphones are also reached over their maker's own protocol, on a channel the application opens itself (`src/vendor.rs`, `src/sdp.rs`, `src/btsocket.rs`): AirPods and Beats over AAP on L2CAP, and Sony, Bose, Samsung, Nothing, Soundcore, Huawei, OnePlus, JBL, Jabra, 1MORE, Baseus and the other makers the core knows over their serial port (RFCOMM, its channel found in the device's SDP record). The core reads the levels, in steps of 1 % where the headphones give them, and the noise modes, which show under the levels. Makers that speak over Bluetooth LE are not reached yet.
 
 The developer console ("Developer console" at the bottom of the panel, `src/console.rs`) sends data of your own to a device and lists what comes back: GATT through BlueZ (the characteristics of the device, read, write, subscribe), an RFCOMM channel by its number (serial ports, AT commands), an L2CAP channel by its PSM (`0x1001` is AAP). Ready commands fill the fields. On Windows the window opens as a preview and does nothing.
 
