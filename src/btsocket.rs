@@ -120,6 +120,24 @@ mod linux {
         usize::try_from(received).map_err(|_| io::Error::last_os_error())
     }
 
+    pub fn set_timeout(fd: &OwnedFd, timeout: std::time::Duration) {
+        let value = libc::timeval {
+            tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
+            tv_usec: libc::suseconds_t::try_from(timeout.subsec_micros()).unwrap_or(0),
+        };
+        let length = libc::socklen_t::try_from(size_of::<libc::timeval>()).unwrap_or(0);
+        // SAFETY: `value` is a whole `timeval` of the size passed with it.
+        unsafe {
+            libc::setsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVTIMEO,
+                std::ptr::from_ref(&value).cast(),
+                length,
+            );
+        }
+    }
+
     pub fn shutdown(fd: &OwnedFd) {
         // SAFETY: a plain system call on a socket this process owns.
         unsafe {
@@ -153,6 +171,12 @@ impl Socket {
         linux::recv(&self.fd, buffer)
     }
 
+    /// Makes `recv` give up after this long without anything.
+    #[cfg(target_os = "linux")]
+    pub fn set_timeout(&self, timeout: std::time::Duration) {
+        linux::set_timeout(&self.fd, timeout);
+    }
+
     /// Closes the channel, which also ends a `recv` waiting on it.
     #[cfg(target_os = "linux")]
     pub fn shutdown(&self) {
@@ -178,6 +202,9 @@ impl Socket {
     pub fn recv(&self, _buffer: &mut [u8]) -> io::Result<usize> {
         Err(unsupported())
     }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn set_timeout(&self, _timeout: std::time::Duration) {}
 
     #[cfg(not(target_os = "linux"))]
     pub fn shutdown(&self) {}
