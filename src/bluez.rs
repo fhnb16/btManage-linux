@@ -193,6 +193,7 @@ fn device(path: &str, interfaces: &Value) -> Option<Found> {
             vendor_id,
             product_id,
             services,
+            uuids: uuids.iter().map(|uuid| uuid.to_lowercase()).collect(),
             battery,
             last_connected_ms: None,
         },
